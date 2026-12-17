@@ -1,8 +1,12 @@
 # MCP Security and Approvals
 
-MCP write tools are deliberately separated from read-only search and radio
-operations. Compatible hosts can request approval for playlist creation and
-resume calls, which are marked non-read-only and non-idempotent.
+MCP write tools are deliberately separated from read-only operations.
+Compatible hosts can request approval for calls that create, resume or add to a
+playlist, which are marked non-read-only and non-idempotent.
+
+`list_playlists` and `get_playlist` are read-only, but they use the connected
+account's token and can show private playlists. A host that runs read-only tools
+without asking also runs these.
 
 Sequential resume retries reconcile one saved plan and become no-ops after
 completion. Concurrent calls are not serialized and must not be pre-approved as

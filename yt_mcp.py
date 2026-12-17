@@ -758,7 +758,7 @@ class YouTubeDataAPI:
             )
         return document
 
-    def _playlist_metadata(self, playlist_identifier):
+    def _playlist_metadata(self, playlist_identifier, require_private=True):
         payload = self._get(
             "playlists",
             "snippet,status",
@@ -782,15 +782,19 @@ class YouTubeDataAPI:
             )
         title = snippet.get("title")
         privacy_status = status_document.get("privacyStatus")
-        if not isinstance(title, str) or not title:
+        if (
+            not isinstance(title, str)
+            or not title
+            or privacy_status not in PRIVACY_STATUSES
+        ):
             raise RecommendationError(
                 "YouTube Data API returned unexpected playlist metadata."
             )
-        if privacy_status != "private":
+        if require_private and privacy_status != "private":
             raise RecommendationError(
                 "Refusing to resume a playlist that is not private."
             )
-        return {"title": title, "privacyStatus": "PRIVATE"}
+        return {"title": title, "privacyStatus": privacy_status.upper()}
 
     def _paged_items(self, resource, part, params):
         page_token = None
@@ -937,12 +941,12 @@ class YouTubeDataAPI:
                     "The playlist changed while retrying a rejected insert."
                 )
 
-    def _resume_command(self, playlist_identifier, add_missing):
-        """Return the CLI command that continues a write with the same account."""
+    def _resume_hint(self, playlist_identifier, add_missing=False):
+        """Name the CLI command that continues a write with the same account."""
         option = " --add-missing" if add_missing else ""
         return (
-            f"yt playlist resume {playlist_identifier}{option} "
-            f"--auth-file {shlex.quote(str(self.auth_file))}"
+            f"Resume with 'yt playlist resume {playlist_identifier}{option} "
+            f"--auth-file {shlex.quote(str(self.auth_file))}'."
         )
 
     def _insert_playlist_items(
@@ -951,7 +955,7 @@ class YouTubeDataAPI:
         existing_ids,
         video_ids,
         requested_count,
-        add_missing=False,
+        continue_hint,
     ):
         """Insert the missing plan tracks; requested_count is the plan size."""
         expected_ids = list(existing_ids)
@@ -977,9 +981,8 @@ class YouTubeDataAPI:
                 )
                 raise RecommendationError(
                     f"Playlist {playlist_identifier} stopped after {planned_count} of "
-                    f"{requested_count} planned tracks. {detail} Resume with "
-                    f"'{self._resume_command(playlist_identifier, add_missing)}'. "
-                    f"Playlist: {url}"
+                    f"{requested_count} planned tracks. Video {identifier}: {detail} "
+                    f"{continue_hint} Playlist: {url}"
                 ) from None
             expected_ids.append(identifier)
             added += 1
@@ -1016,8 +1019,34 @@ class YouTubeDataAPI:
                 f"Created private playlist {playlist_id}, but could not save its "
                 f"resume state. No tracks were added. {detail} Playlist: {url}"
             ) from None
-        self._insert_playlist_items(playlist_id, [], video_ids, len(video_ids))
+        self._insert_playlist_items(
+            playlist_id, [], video_ids, len(video_ids), self._resume_hint(playlist_id)
+        )
         return playlist_id
+
+    def add_playlist_videos(self, playlist_identifier, video_ids):
+        """Append the videos that an existing playlist does not hold yet."""
+        playlist_identifier = normalize_playlist_id(playlist_identifier)
+        video_ids = list(dict.fromkeys(video_ids))
+        metadata = self._playlist_metadata(playlist_identifier, require_private=False)
+        current_ids = self._playlist_video_ids(playlist_identifier)
+        present = set(current_ids)
+        added_count = self._insert_playlist_items(
+            playlist_identifier,
+            current_ids,
+            [identifier for identifier in video_ids if identifier not in present],
+            len(video_ids),
+            "If this video is gone, leave it out to add the rest. After a temporary "
+            "error or a quota reset, run this again.",
+        )
+        return {
+            "playlistId": playlist_identifier,
+            **metadata,
+            "url": f"https://music.youtube.com/playlist?list={playlist_identifier}",
+            "requested": len(video_ids),
+            "addedTrackCount": added_count,
+            "trackCount": len(current_ids) + added_count,
+        }
 
     def resume_private_playlist(self, playlist_identifier, add_missing=False):
         """Append the rest of the saved plan.
@@ -1052,7 +1081,7 @@ class YouTubeDataAPI:
             current_ids,
             remaining_ids,
             len(target_ids),
-            add_missing=add_missing,
+            self._resume_hint(playlist_identifier, add_missing),
         )
         track_count = len(current_ids) + added_count
         return {
@@ -1125,6 +1154,20 @@ def build_parser():
         help="add plan tracks missing from the playlist and keep items added by "
         "hand (default: the playlist must still start with the plan)",
     )
+    add_command = playlist_commands.add_parser(
+        "add", help="add songs to an existing playlist; skips songs it already has"
+    )
+    add_command.add_argument(
+        "playlist_id", type=playlist_id, help="playlist ID from 'yt playlist list'"
+    )
+    add_command.add_argument(
+        "video_ids",
+        nargs="+",
+        type=video_id,
+        metavar="VIDEO_ID",
+        help="song IDs from 'yt search'; put -- before the playlist ID when a "
+        "song ID starts with a hyphen",
+    )
     list_command = playlist_commands.add_parser(
         "list", help="list the connected account's playlists and their IDs"
     )
@@ -1176,7 +1219,7 @@ def build_parser():
             help=f"maximum tracks (default: {default})",
         )
         command.add_argument("--json", action="store_true", help="write JSON to stdout")
-    for command in (resume, list_command, privacy_command, copy_command):
+    for command in (resume, add_command, list_command, privacy_command, copy_command):
         command.add_argument(
             "--auth-file",
             default=default_auth_file,
@@ -1257,6 +1300,11 @@ def main(argv=None):
             if args.command == "playlist" and args.playlist_command == "resume":
                 result = playlist_client.resume_private_playlist(
                     args.playlist_id, add_missing=args.add_missing
+                )
+                client = None
+            elif args.command == "playlist" and args.playlist_command == "add":
+                result = playlist_client.add_playlist_videos(
+                    args.playlist_id, args.video_ids
                 )
                 client = None
             elif args.command == "playlist" and args.playlist_command == "list":
@@ -1388,6 +1436,14 @@ def main(argv=None):
                     else f"already {change['privacyStatus']}"
                 )
                 print(f"{change['playlistId']}  {state}  {change['title']}")
+        elif args.command == "playlist" and args.playlist_command == "add":
+            print(f"Updated playlist: {result['title']}")
+            print(
+                f"{result['addedTrackCount']} added; "
+                f"{result['requested'] - result['addedTrackCount']} already present; "
+                f"{result['trackCount']} tracks"
+            )
+            print(result["url"])
         elif args.command == "playlist":
             action = "Resumed" if args.playlist_command == "resume" else "Created"
             print(f"{action} private playlist: {result['title']}")

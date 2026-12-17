@@ -57,10 +57,10 @@ catalog or policy, start a new task. A managed deny remains binding.
 ## Runtime Boundary
 
 The project pins `ytmusicapi` to 1.12.2 and the official MCP Python SDK to
-major version 2. Read tools use `ytmusicapi` anonymously against YouTube
-Music's unofficial internal API. Playlist writes use the official YouTube Data
-API with the configured OAuth token.
+major version 2. Search and radio tools use `ytmusicapi` anonymously against
+YouTube Music's unofficial internal API. Playlist reads and writes use the
+official YouTube Data API with the configured OAuth token.
 
-The server exposes six focused tools and no generic method for arbitrary
+The server exposes nine focused tools and no generic method for arbitrary
 `ytmusicapi` operations. See the [README](../README.md#mcp-server) for the
 complete tool table.

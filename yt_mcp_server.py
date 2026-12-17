@@ -1,6 +1,7 @@
 """Local MCP server for focused YouTube Music discovery and playlist tools."""
 
 import os
+import re
 from pathlib import Path
 from typing import cast
 
@@ -31,7 +32,11 @@ mcp = MCPServer(
         "Search, radio, and multi-seed radio tools are read-only. "
         "Playlist-creation tools create a new private playlist in the configured "
         "Google account. The resume tool only completes the saved plan for an "
-        "existing private playlist. Call write tools only when the user asks."
+        "existing private playlist. list_playlists and get_playlist read the "
+        "configured account's own playlists, private ones included. "
+        "add_to_playlist appends songs to an existing playlist and skips songs it "
+        "already has; take the IDs from get_playlist or search_songs. Call write "
+        "tools only when the user asks."
     ),
 )
 
@@ -47,7 +52,7 @@ CREATES_PLAYLIST = ToolAnnotations(
     idempotentHint=False,
     openWorldHint=True,
 )
-RESUMES_PLAYLIST = ToolAnnotations(
+UPDATES_PLAYLIST = ToolAnnotations(
     readOnlyHint=False,
     destructiveHint=False,
     idempotentHint=False,
@@ -117,6 +122,40 @@ class ResumePlaylistResult(TypedDict):
     trackCount: int
 
 
+class PlaylistSummary(TypedDict):
+    playlistId: str
+    title: str
+    privacyStatus: str | None
+    trackCount: int | None
+
+
+class PlaylistListResult(TypedDict):
+    playlists: list[PlaylistSummary]
+
+
+class PlaylistTrack(TypedDict):
+    videoId: str
+    title: str
+    artists: list[str]
+
+
+class PlaylistTracksResult(TypedDict):
+    playlistId: str
+    title: str | None
+    tracks: list[PlaylistTrack]
+    unavailableCount: int
+
+
+class AddToPlaylistResult(TypedDict):
+    playlistId: str
+    title: str
+    privacyStatus: str
+    url: str
+    requested: int
+    addedTrackCount: int
+    trackCount: int
+
+
 def _query(value):
     value = value.strip()
     if not value:
@@ -151,6 +190,16 @@ def _playlist_id(value):
         return normalize_playlist_id(value)
     except RecommendationError as error:
         raise ToolError(str(error)) from None
+
+
+def _is_video_id(value):
+    return isinstance(value, str) and bool(re.fullmatch(r"[A-Za-z0-9_-]{11}", value))
+
+
+def _video_ids(values):
+    if not 1 <= len(values) <= 100 or not all(map(_is_video_id, values)):
+        raise ToolError("Pass 1 to 100 video IDs of 11 characters each.")
+    return values
 
 
 def _auth_file():
@@ -274,7 +323,7 @@ def create_private_multi_seed_radio_playlist(
     return cast(MultiSeedPlaylistResult, _request(run))
 
 
-@mcp.tool(title="Resume a private yt-mcp playlist", annotations=RESUMES_PLAYLIST)
+@mcp.tool(title="Resume a private yt-mcp playlist", annotations=UPDATES_PLAYLIST)
 def resume_private_playlist(playlist_id: str) -> ResumePlaylistResult:
     """Resume one exact saved track plan; do not invoke concurrently."""
     playlist_id = _playlist_id(playlist_id)
@@ -285,6 +334,67 @@ def resume_private_playlist(playlist_id: str) -> ResumePlaylistResult:
             return playlist_client.resume_private_playlist(playlist_id)
 
     return cast(ResumePlaylistResult, _request(run))
+
+
+@mcp.tool(title="List the connected account's playlists", annotations=READ_ONLY)
+def list_playlists() -> PlaylistListResult:
+    """List the connected account's own playlists with IDs, privacy and track counts."""
+
+    def run():
+        with api_session() as session:
+            playlist_client = youtube_data_client(_auth_file(), session)
+            return {"playlists": playlist_client.list_playlists()}
+
+    return cast(PlaylistListResult, _request(run))
+
+
+@mcp.tool(title="Read a playlist's songs", annotations=READ_ONLY)
+def get_playlist(playlist_id: str) -> PlaylistTracksResult:
+    """Read a playlist's available songs in order, using the connected account."""
+    playlist_id = _playlist_id(playlist_id)
+
+    def run():
+        with api_session() as session:
+            playlist_client = youtube_data_client(_auth_file(), session)
+            playlist = playlist_client.read_playlist(playlist_id)
+        # One track without an ID or title would make the SDK reject the whole result,
+        # and add_to_playlist refuses a malformed ID.
+        available = [
+            track
+            for track in playlist["tracks"]
+            if track["isAvailable"]
+            and _is_video_id(track["videoId"])
+            and isinstance(track["title"], str)
+        ]
+        return {
+            "playlistId": playlist_id,
+            "title": playlist["title"],
+            "tracks": [
+                {
+                    "videoId": track["videoId"],
+                    "title": track["title"],
+                    "artists": [artist["name"] for artist in track["artists"]],
+                }
+                for track in available
+            ],
+            "unavailableCount": len(playlist["tracks"]) - len(available),
+        }
+
+    return cast(PlaylistTracksResult, _request(run))
+
+
+@mcp.tool(title="Add songs to an existing playlist", annotations=UPDATES_PLAYLIST)
+def add_to_playlist(playlist_id: str, video_ids: list[str]) -> AddToPlaylistResult:
+    """Append up to 100 songs; skips songs already there. Do not invoke concurrently."""
+    playlist_id = _playlist_id(playlist_id)
+    video_ids = _video_ids(video_ids)
+
+    def run():
+        with api_session() as session:
+            playlist_client = youtube_data_client(_auth_file(), session)
+            return playlist_client.add_playlist_videos(playlist_id, video_ids)
+
+    return cast(AddToPlaylistResult, _request(run))
 
 
 def main():
