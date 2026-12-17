@@ -172,7 +172,7 @@ handling, and recovery details.
 
 ## MCP Server
 
-`yt-mcp` starts a local stdio MCP server with six focused tools:
+`yt-mcp` starts a local stdio MCP server with nine focused tools:
 
 | Tool | Effect |
 | --- | --- |
@@ -182,10 +182,15 @@ handling, and recovery details.
 | `create_private_radio_playlist` | Creates one private playlist from a song radio |
 | `create_private_multi_seed_radio_playlist` | Creates one private playlist from a multi-seed mix |
 | `resume_private_playlist` | Reconciles and completes a playlist from its saved plan |
+| `list_playlists` | Reads the connected account's playlists, private ones included |
+| `get_playlist` | Reads the available songs of one playlist |
+| `add_to_playlist` | Appends up to 100 songs to an existing playlist; skips songs it already has |
 
-Read tools are anonymous and do not load account credentials. Write tools
-require OAuth and are deliberately separated from read-only operations. The
-server exposes no generic method for arbitrary `ytmusicapi` calls.
+Search and radio tools are anonymous and do not load account credentials.
+`list_playlists`, `get_playlist` and the write tools use the connected account
+through OAuth. Write tools are deliberately separated from read-only
+operations. No tool removes songs or playlists, and the server exposes no
+generic method for arbitrary `ytmusicapi` calls.
 
 If you want to run write tools without per-call approval, install a reviewed
 snapshot outside agent-writable workspaces rather than trusting a mutable
@@ -198,8 +203,8 @@ See [MCP setup](docs/mcp-setup.md) and
 
 - **Reads stay anonymous where possible.** Search and radio discovery do not
   need access to a Google account.
-- **Writes are explicit.** Playlist creation is separated from read-only
-  operations in both the CLI and MCP interface.
+- **Writes are explicit.** Creating and changing playlists is separated from
+  read-only operations in both the CLI and MCP interface.
 - **Write plans are saved before mutation.** An interrupted playlist can be
   resumed without recomputing a different radio mix.
 - **Resume verifies remote state.** It continues only when the existing playlist

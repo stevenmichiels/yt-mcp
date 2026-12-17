@@ -81,8 +81,17 @@ async def test_tools_have_structured_results_and_annotations(services):
         "create_private_radio_playlist",
         "create_private_multi_seed_radio_playlist",
         "resume_private_playlist",
+        "list_playlists",
+        "get_playlist",
+        "add_to_playlist",
     }
-    for name in ("search_songs", "get_song_radio", "get_multi_seed_radio"):
+    for name in (
+        "search_songs",
+        "get_song_radio",
+        "get_multi_seed_radio",
+        "list_playlists",
+        "get_playlist",
+    ):
         annotations = tools[name].annotations
         assert annotations.read_only_hint is True, name
         assert annotations.destructive_hint is False, name
@@ -105,6 +114,7 @@ async def test_tools_have_structured_results_and_annotations(services):
     assert resume_annotations.destructive_hint is False
     assert resume_annotations.idempotent_hint is False
     assert resume_annotations.open_world_hint is True
+    assert tools["add_to_playlist"].annotations == resume_annotations
     track_schema = tools["search_songs"].output_schema["$defs"]["TrackResult"]
     assert set(track_schema["properties"]) == {
         "videoId",
@@ -119,6 +129,156 @@ async def test_tools_have_structured_results_and_annotations(services):
     assert track["videoId"] == SEED
     assert track["album"] == "An album"
     assert track["duration_seconds"] == 192
+
+
+@pytest.fixture
+def auth_file(monkeypatch, tmp_path: Path):
+    path = tmp_path / "oauth.json"
+    path.write_text("{}", encoding="utf-8")
+    path.chmod(0o600)
+    monkeypatch.setenv("YTMUSIC_AUTH_FILE", str(path))
+    return path
+
+
+@pytest.mark.asyncio
+async def test_list_playlists_reads_the_connected_account(services, auth_file):
+    playlists = [
+        {
+            "playlistId": "PLklassiek1",
+            "title": "S&S: Klassiek",
+            "privacyStatus": "private",
+            "trackCount": 25,
+        }
+    ]
+    services.youtube_api_factory.return_value.list_playlists.return_value = playlists
+
+    async with Client(yt_mcp_server.mcp, raise_exceptions=True) as client:
+        result = await client.call_tool("list_playlists", {})
+
+    assert result.structured_content == {"playlists": playlists}
+    assert services.youtube_api_factory.call_args.args[0] == auth_file
+    services.public_factory.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_get_playlist_returns_available_tracks_and_counts_the_rest(
+    services, auth_file
+):
+    services.youtube_api_factory.return_value.read_playlist.return_value = {
+        "title": "S&S: Muziek",
+        "tracks": [
+            {
+                "videoId": FIRST,
+                "title": "Air on a G String",
+                "artists": [{"name": "HAUSER"}],
+                "isAvailable": True,
+            },
+            {
+                "videoId": SECOND,
+                "title": "Deleted video",
+                "artists": [],
+                "isAvailable": False,
+            },
+        ],
+    }
+
+    async with Client(yt_mcp_server.mcp, raise_exceptions=True) as client:
+        result = await client.call_tool("get_playlist", {"playlist_id": "PLmuziek123"})
+
+    assert result.structured_content == {
+        "playlistId": "PLmuziek123",
+        "title": "S&S: Muziek",
+        "tracks": [
+            {
+                "videoId": FIRST,
+                "title": "Air on a G String",
+                "artists": ["HAUSER"],
+            }
+        ],
+        "unavailableCount": 1,
+    }
+    services.youtube_api_factory.return_value.read_playlist.assert_called_once_with(
+        "PLmuziek123"
+    )
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [{"videoId": None}, {"videoId": "too-short"}, {"title": None}],
+    ids=["no-id", "invalid-id", "no-title"],
+)
+@pytest.mark.asyncio
+async def test_get_playlist_counts_unusable_tracks_and_keeps_the_rest(
+    services, auth_file, broken
+):
+    def track(identifier):
+        return {
+            "videoId": identifier,
+            "title": f"Song {identifier}",
+            "artists": [],
+            "isAvailable": True,
+        }
+
+    services.youtube_api_factory.return_value.read_playlist.return_value = {
+        "title": "S&S: Muziek",
+        "tracks": [track(SECOND), {**track(SEED), **broken}, track(FIRST), track(SECOND)],
+    }
+
+    async with Client(yt_mcp_server.mcp, raise_exceptions=True) as client:
+        result = await client.call_tool("get_playlist", {"playlist_id": "PLmuziek123"})
+
+    assert [track["videoId"] for track in result.structured_content["tracks"]] == [
+        SECOND,
+        FIRST,
+        SECOND,
+    ]
+    assert result.structured_content["unavailableCount"] == 1
+
+
+@pytest.mark.asyncio
+async def test_add_to_playlist_passes_the_videos(services, auth_file):
+    added = {
+        "playlistId": "PLklassiek1",
+        "title": "S&S: Klassiek",
+        "privacyStatus": "PRIVATE",
+        "url": "https://music.youtube.com/playlist?list=PLklassiek1",
+        "requested": 2,
+        "addedTrackCount": 1,
+        "trackCount": 8,
+    }
+    youtube_api = services.youtube_api_factory.return_value
+    youtube_api.add_playlist_videos.return_value = added
+
+    async with Client(yt_mcp_server.mcp, raise_exceptions=True) as client:
+        result = await client.call_tool(
+            "add_to_playlist",
+            {"playlist_id": "PLklassiek1", "video_ids": [FIRST, SECOND]},
+        )
+
+    assert result.structured_content == added
+    youtube_api.add_playlist_videos.assert_called_once_with(
+        "PLklassiek1", [FIRST, SECOND]
+    )
+
+
+@pytest.mark.parametrize(
+    "video_ids",
+    [[], [FIRST, "too-short"], [f"track{index:06d}" for index in range(101)]],
+    ids=["empty", "invalid-id", "too-many"],
+)
+@pytest.mark.asyncio
+async def test_add_to_playlist_rejects_bad_video_lists_before_network(
+    services, auth_file, video_ids
+):
+    async with Client(yt_mcp_server.mcp) as client:
+        result = await client.call_tool(
+            "add_to_playlist",
+            {"playlist_id": "PLklassiek1", "video_ids": video_ids},
+        )
+
+    assert result.is_error is True
+    assert "1 to 100 video IDs" in result.content[0].text
+    services.youtube_api_factory.assert_not_called()
 
 
 @pytest.mark.asyncio
