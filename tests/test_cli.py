@@ -844,6 +844,51 @@ class TestCli:
         assert "invalid choice" in error
         cli.youtube_api_factory.assert_not_called()
 
+    def test_playlist_add_passes_the_videos_and_reports_the_result(
+        self, cli, tmp_path
+    ):
+        hyphen = "-track00001"
+        cli.youtube_api.add_playlist_videos.return_value = {
+            "playlistId": "PLklassiek1",
+            "title": "S&S: Klassiek",
+            "privacyStatus": "UNLISTED",
+            "url": "https://music.youtube.com/playlist?list=PLklassiek1",
+            "requested": 2,
+            "addedTrackCount": 1,
+            "trackCount": 8,
+        }
+        auth_file = private_file(tmp_path / "oauth.json")
+
+        code, output, error = cli.run(
+            "playlist", "add", "--auth-file", str(auth_file),
+            "--", "PLklassiek1", FIRST, hyphen,
+        )
+
+        assert (code, error) == (0, "")
+        assert output.splitlines() == [
+            "Updated playlist: S&S: Klassiek",
+            "1 added; 1 already present; 8 tracks",
+            "https://music.youtube.com/playlist?list=PLklassiek1",
+        ]
+        cli.youtube_api.add_playlist_videos.assert_called_once_with(
+            "PLklassiek1", [FIRST, hyphen]
+        )
+        cli.factory.assert_not_called()
+
+    def test_playlist_add_rejects_an_invalid_video_id_before_network(
+        self, cli, tmp_path
+    ):
+        auth_file = private_file(tmp_path / "oauth.json")
+
+        code, output, error = cli.run(
+            "playlist", "add", "PLklassiek1", FIRST, "too-short",
+            "--auth-file", str(auth_file),
+        )
+
+        assert (code, output) == (2, "")
+        assert "11-character video ID" in error
+        cli.youtube_api_factory.assert_not_called()
+
     def test_playlist_copy_rejects_a_url_before_network(self, cli, tmp_path):
         auth_file = private_file(tmp_path / "oauth.json")
 
@@ -1597,6 +1642,69 @@ class TestYouTubeDataApi:
             call.kwargs["json"]["snippet"]["resourceId"]["videoId"]
             for call in session.post.call_args_list
         ] == [SECOND, THIRD]
+
+    def playlist_details(self, title, privacy):
+        return self.response(
+            200,
+            {
+                "items": [
+                    {"snippet": {"title": title}, "status": {"privacyStatus": privacy}}
+                ]
+            },
+        )
+
+    def test_add_playlist_videos_skips_present_and_repeated_videos(self, tmp_path):
+        session = MagicMock()
+        session.get.side_effect = [
+            self.playlist_details("S&S: Klassiek", "unlisted"),
+            self.listing([FIRST, "manual00001"]),
+        ]
+        session.post.side_effect = [self.response(200, {}), self.response(200, {})]
+        api = YouTubeDataAPI(self.valid_auth_file(tmp_path), self.credentials(), session)
+
+        result = api.add_playlist_videos(
+            "PLklassiek1", [SECOND, FIRST, SECOND, THIRD]
+        )
+
+        assert [
+            call.kwargs["json"]["snippet"]["resourceId"]["videoId"]
+            for call in session.post.call_args_list
+        ] == [SECOND, THIRD]
+        assert result == {
+            "playlistId": "PLklassiek1",
+            "title": "S&S: Klassiek",
+            "privacyStatus": "UNLISTED",
+            "url": "https://music.youtube.com/playlist?list=PLklassiek1",
+            "requested": 3,
+            "addedTrackCount": 2,
+            "trackCount": 4,
+        }
+        assert not (tmp_path / ".yt-mcp-state").exists()
+
+    def test_add_playlist_videos_stop_names_the_video_and_how_to_continue(
+        self, tmp_path
+    ):
+        session = MagicMock()
+        session.get.side_effect = [
+            self.playlist_details("S&S: Klassiek", "private"),
+            self.listing([FIRST]),
+        ]
+        session.post.side_effect = [
+            self.response(200, {}),
+            self.response(404, {"error": {"errors": [{"reason": "videoNotFound"}]}}),
+        ]
+        api = YouTubeDataAPI(self.valid_auth_file(tmp_path), self.credentials(), session)
+
+        with pytest.raises(RecommendationError) as raised:
+            api.add_playlist_videos("PLklassiek1", [FIRST, SECOND, THIRD])
+
+        message = str(raised.value)
+        assert "stopped after 2 of 3 planned tracks" in message
+        assert f"Video {THIRD}: " in message
+        assert "reason=videoNotFound" in message
+        assert "If this video is gone, leave it out" in message
+        assert "After a temporary error or a quota reset, run this again" in message
+        assert "yt playlist resume" not in message
 
     def test_resume_add_missing_keeps_manual_items_and_skips_present_tracks(
         self, tmp_path

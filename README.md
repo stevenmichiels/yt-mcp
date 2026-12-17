@@ -140,6 +140,21 @@ quota of 10,000 units per day covers about 200 tracks. A longer copy stops with
 `quotaExceeded`; run `yt playlist resume` with the new playlist ID after the
 daily quota reset.
 
+### Adding Songs to an Existing Playlist
+
+Append songs to one of the connected account's playlists, with the song IDs
+from `yt search`:
+
+```sh
+uv run --locked yt playlist add PLAYLIST_ID VIDEO_ID [VIDEO_ID ...]
+```
+
+Songs that the playlist already holds are skipped, so after an interruption you
+can run the same command again. Adding stops at a song that no longer exists;
+leave that song out to add the rest. The playlist keeps its privacy and its
+other items. Each added song costs 50 quota units. When a song ID starts with a
+hyphen, put `--` before the playlist ID and any options before that.
+
 ### Changing Playlist Privacy
 
 Set one or more of the connected account's playlists to `private`, `unlisted`
