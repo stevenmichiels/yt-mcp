@@ -36,7 +36,7 @@ class RecommendationError(Exception):
 
 
 class YouTubeAPIError(RecommendationError):
-    """The YouTube Data API rejected a request with an HTTP error status."""
+    """The YouTube Data API sent an HTTP error status or an unreadable response."""
 
     def __init__(self, message, status):
         super().__init__(message)
@@ -550,8 +550,9 @@ class YouTubeDataAPI:
                     response.status_code,
                 )
             if not isinstance(payload, dict):
-                raise RecommendationError(
-                    "YouTube Data API returned an unexpected response."
+                raise YouTubeAPIError(
+                    "YouTube Data API returned an unexpected response.",
+                    response.status_code,
                 )
             return payload
         raise AssertionError("unreachable")
@@ -941,6 +942,14 @@ class YouTubeDataAPI:
                     "The playlist changed while retrying a rejected insert."
                 )
 
+    def _may_exist_hint(self):
+        """Say how to check an unclear create with the same account."""
+        return (
+            "The playlist may have been created anyway: look for it with 'yt playlist "
+            f"list --auth-file {shlex.quote(str(self.auth_file))}' or list_playlists "
+            "before creating it again."
+        )
+
     def _resume_hint(self, playlist_identifier, add_missing=False):
         """Name the CLI command that continues a write with the same account."""
         option = " --add-missing" if add_missing else ""
@@ -992,20 +1001,34 @@ class YouTubeDataAPI:
         video_ids = self._validate_resume_plan(title, video_ids)
         self._resume_state_directory()
         self._resume_manifest_signature({})
-        playlist = self._post(
-            "playlists",
-            "snippet,status",
-            {
-                "snippet": {"title": title, "description": description},
-                "status": {"privacyStatus": "private"},
-            },
-        )
+        try:
+            playlist = self._post(
+                "playlists",
+                "snippet,status",
+                {
+                    "snippet": {"title": title, "description": description},
+                    "status": {"privacyStatus": "private"},
+                },
+            )
+        except RecommendationError as error:
+            # Only a 4xx status or a local token error means nothing was created.
+            if not isinstance(error, YouTubeAPIError) or 400 <= error.status < 500:
+                raise
+            raise RecommendationError(f"{error} {self._may_exist_hint()}") from None
+        except Exception as error:
+            raise RecommendationError(
+                f"YouTube request failed ({type(error).__name__}). "
+                f"{self._may_exist_hint()}"
+            ) from None
         playlist_id = playlist.get("id")
         if (
             not isinstance(playlist_id, str)
             or not re.fullmatch(r"[A-Za-z0-9_-]{10,128}", playlist_id)
         ):
-            raise RecommendationError("YouTube Data API did not confirm playlist creation.")
+            raise RecommendationError(
+                "YouTube Data API did not confirm playlist creation. "
+                f"{self._may_exist_hint()}"
+            )
         try:
             self._write_resume_manifest(playlist_id, title, video_ids)
         except (RecommendationError, OSError) as error:

@@ -1494,6 +1494,37 @@ class TestYouTubeDataApi:
         assert "details must stay private" not in message
         assert "yt playlist resume PLcreated123" in message
 
+    @pytest.mark.parametrize(
+        "outcome, may_exist",
+        [
+            (Timeout("details must stay private"), True),
+            ((503, {"error": {}}), True),
+            ((200, "not a document"), True),
+            ((200, {}), True),
+            ((403, {"error": {"errors": [{"reason": "quotaExceeded"}]}}), False),
+        ],
+        ids=["timeout", "server-error", "unreadable", "no-id", "rejected"],
+    )
+    def test_create_warns_when_the_playlist_may_exist_anyway(
+        self, tmp_path, outcome, may_exist
+    ):
+        session = MagicMock()
+        session.post.side_effect = [
+            outcome if isinstance(outcome, Exception) else self.response(*outcome)
+        ]
+        auth_file = self.valid_auth_file(tmp_path)
+        api = YouTubeDataAPI(auth_file, self.credentials(), session)
+
+        with pytest.raises(RecommendationError) as raised:
+            api.create_private_playlist("S&S: Film", "Description", [FIRST])
+
+        message = str(raised.value)
+        assert ("may have been created anyway" in message) is may_exist
+        assert (f"'yt playlist list --auth-file {auth_file}'" in message) is may_exist
+        assert ("list_playlists" in message) is may_exist
+        assert "details must stay private" not in message
+        assert session.post.call_count == 1
+
     def test_create_rejects_an_invalid_plan_before_remote_write(self, tmp_path):
         auth_file = private_file(
             tmp_path / "oauth.json",
