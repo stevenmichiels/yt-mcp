@@ -84,6 +84,7 @@ async def test_tools_have_structured_results_and_annotations(services):
         "list_playlists",
         "get_playlist",
         "add_to_playlist",
+        "create_playlist",
     }
     for name in (
         "search_songs",
@@ -102,6 +103,7 @@ async def test_tools_have_structured_results_and_annotations(services):
     assert write_annotations.destructive_hint is False
     assert write_annotations.idempotent_hint is False
     assert write_annotations.open_world_hint is True
+    assert tools["create_playlist"].annotations == write_annotations
     multi_write_annotations = tools[
         "create_private_multi_seed_radio_playlist"
     ].annotations
@@ -261,20 +263,49 @@ async def test_add_to_playlist_passes_the_videos(services, auth_file):
     )
 
 
+@pytest.mark.asyncio
+async def test_create_playlist_uses_the_chosen_songs_once_and_in_order(
+    services, auth_file
+):
+    async with Client(yt_mcp_server.mcp, raise_exceptions=True) as client:
+        result = await client.call_tool(
+            "create_playlist",
+            {"title": " S&S: Film ", "video_ids": [SECOND, FIRST, SECOND]},
+        )
+
+    assert result.structured_content == {
+        "playlistId": "PLcreated123",
+        "title": "S&S: Film",
+        "privacyStatus": "PRIVATE",
+        "url": "https://music.youtube.com/playlist?list=PLcreated123",
+        "trackCount": 2,
+    }
+    services.youtube_api_factory.return_value.create_private_playlist.assert_called_once_with(
+        "S&S: Film", "Created by yt-mcp.", [SECOND, FIRST]
+    )
+    assert services.youtube_api_factory.call_args.args[0] == auth_file
+    services.public_factory.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "tool, target",
+    [
+        ("add_to_playlist", {"playlist_id": "PLklassiek1"}),
+        ("create_playlist", {"title": "S&S: Film"}),
+    ],
+    ids=["add", "create"],
+)
 @pytest.mark.parametrize(
     "video_ids",
     [[], [FIRST, "too-short"], [f"track{index:06d}" for index in range(101)]],
     ids=["empty", "invalid-id", "too-many"],
 )
 @pytest.mark.asyncio
-async def test_add_to_playlist_rejects_bad_video_lists_before_network(
-    services, auth_file, video_ids
+async def test_song_list_tools_reject_bad_video_lists_before_network(
+    services, auth_file, tool, target, video_ids
 ):
     async with Client(yt_mcp_server.mcp) as client:
-        result = await client.call_tool(
-            "add_to_playlist",
-            {"playlist_id": "PLklassiek1", "video_ids": video_ids},
-        )
+        result = await client.call_tool(tool, {**target, "video_ids": video_ids})
 
     assert result.is_error is True
     assert "1 to 100 video IDs" in result.content[0].text

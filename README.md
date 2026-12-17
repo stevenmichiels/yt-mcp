@@ -172,7 +172,7 @@ handling, and recovery details.
 
 ## MCP Server
 
-`yt-mcp` starts a local stdio MCP server with nine focused tools:
+`yt-mcp` starts a local stdio MCP server with ten focused tools:
 
 | Tool | Effect |
 | --- | --- |
@@ -185,6 +185,7 @@ handling, and recovery details.
 | `list_playlists` | Reads the connected account's playlists, private ones included |
 | `get_playlist` | Reads the available songs of one playlist |
 | `add_to_playlist` | Appends up to 100 songs to an existing playlist; skips songs it already has |
+| `create_playlist` | Creates one private playlist from 1 to 100 chosen songs |
 
 Search and radio tools are anonymous and do not load account credentials.
 `list_playlists`, `get_playlist` and the write tools use the connected account

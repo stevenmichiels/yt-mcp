@@ -61,6 +61,6 @@ major version 2. Search and radio tools use `ytmusicapi` anonymously against
 YouTube Music's unofficial internal API. Playlist reads and writes use the
 official YouTube Data API with the configured OAuth token.
 
-The server exposes nine focused tools and no generic method for arbitrary
+The server exposes ten focused tools and no generic method for arbitrary
 `ytmusicapi` operations. See the [README](../README.md#mcp-server) for the
 complete tool table.

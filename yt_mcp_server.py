@@ -35,8 +35,9 @@ mcp = MCPServer(
         "existing private playlist. list_playlists and get_playlist read the "
         "configured account's own playlists, private ones included. "
         "add_to_playlist appends songs to an existing playlist and skips songs it "
-        "already has; take the IDs from get_playlist or search_songs. Call write "
-        "tools only when the user asks."
+        "already has. create_playlist creates a new private playlist from chosen "
+        "songs. For both, take the IDs from get_playlist or search_songs. Call "
+        "write tools only when the user asks."
     ),
 )
 
@@ -144,6 +145,14 @@ class PlaylistTracksResult(TypedDict):
     title: str | None
     tracks: list[PlaylistTrack]
     unavailableCount: int
+
+
+class CreatePlaylistResult(TypedDict):
+    playlistId: str
+    title: str
+    privacyStatus: str
+    url: str
+    trackCount: int
 
 
 class AddToPlaylistResult(TypedDict):
@@ -395,6 +404,38 @@ def add_to_playlist(playlist_id: str, video_ids: list[str]) -> AddToPlaylistResu
             return playlist_client.add_playlist_videos(playlist_id, video_ids)
 
     return cast(AddToPlaylistResult, _request(run))
+
+
+@mcp.tool(title="Create a private playlist from songs", annotations=CREATES_PLAYLIST)
+def create_playlist(
+    title: str, video_ids: list[str], description: str = "Created by yt-mcp."
+) -> CreatePlaylistResult:
+    """Create a new private playlist with 1 to 100 chosen songs, in the given order.
+
+    If it stops partway, the playlist already exists: do not create it again, but
+    finish it with resume_private_playlist, which checks that it is still private
+    and unchanged. If no plan was saved, or resuming keeps stopping at a song that
+    is gone, check the playlist with list_playlists and get_playlist, then add the
+    remaining songs with add_to_playlist.
+    """
+    title = _playlist_title(title)
+    video_ids = list(dict.fromkeys(_video_ids(video_ids)))
+
+    def run():
+        with api_session() as session:
+            playlist_client = youtube_data_client(_auth_file(), session)
+            playlist_id = playlist_client.create_private_playlist(
+                title, description, video_ids
+            )
+        return {
+            "playlistId": playlist_id,
+            "title": title,
+            "privacyStatus": "PRIVATE",
+            "url": f"https://music.youtube.com/playlist?list={playlist_id}",
+            "trackCount": len(video_ids),
+        }
+
+    return cast(CreatePlaylistResult, _request(run))
 
 
 def main():
